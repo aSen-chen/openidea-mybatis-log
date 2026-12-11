@@ -1,5 +1,7 @@
 # MyBatis Log for OpenIDEA
 
+English | [简体中文](README.zh-CN.md)
+
 Restores the `Preparing:` / `Parameters:` pairs MyBatis prints to the Run
 console into whole, executable SQL — click one, copy it, or insert it at the
 caret of the active editor.
