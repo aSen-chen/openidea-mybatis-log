@@ -1,0 +1,35 @@
+{
+  "properties": {
+    "preparing": {
+      "type": "string",
+      "title": "Preparing prefix",
+      "description": "The text before the statement in the log line, as the original plugin's Preparing setting.",
+      "default": "Preparing: "
+    },
+    "parameters": {
+      "type": "string",
+      "title": "Parameters prefix",
+      "description": "The text before the parameter list, as the original plugin's Parameters setting.",
+      "default": "Parameters: "
+    },
+    "keywords": {
+      "type": "string",
+      "title": "Ignore lines containing",
+      "description": "One keyword per line. A line containing any of them clears the pending statement, as the original plugin's Keywords setting.",
+      "multiline": true,
+      "default": ""
+    },
+    "format": {
+      "type": "boolean",
+      "title": "Format statements",
+      "description": "Pretty-print with the Hibernate BasicFormatter, as the original plugin's Pretty Print toggle.",
+      "default": true
+    },
+    "maxEntries": {
+      "type": "integer",
+      "title": "Keep at most",
+      "description": "Older statements are dropped once this many are kept.",
+      "default": 500
+    }
+  }
+}

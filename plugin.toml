@@ -1,0 +1,83 @@
+id = "asen-chen.mybatis-log"
+name = "MyBatis Log"
+version = "0.1.0"
+description = "Restores the Preparing:/Parameters: pairs MyBatis prints to the console into whole, executable SQL, with a searchable statement list, a built-in formatter and a configurable display."
+authors = ["aSen-chen"]
+license = "Apache-2.0"
+categories = ["tools"]
+engines.openidea = "^1.22"
+wasm = "dist/plugin.wasm"
+activation = ["on-view:mybatis-log", "on-command:*", "on-event:run-output"]
+
+[capabilities]
+required = ["storage", "editor.read", "editor.write", "events"]
+optional = ["run.output", "clipboard", "clipboard.read"]
+
+[capabilities.reasons]
+"run.output" = "Captures the Preparing:/Parameters: lines your MyBatis application prints, so restored SQL appears without pasting."
+"clipboard" = "Copies a restored statement from the tool window to the clipboard."
+"clipboard.read" = "Restores statements from a MyBatis log you copied, without turning capture on."
+"storage" = "Keeps the restored statements and your Preparing:/Parameters: prefixes across restarts."
+
+[[contributes.views]]
+id = "mybatis-log"
+title = "MyBatis Log"
+icon = "toolwindow-services"
+location = "bottom"
+web = "web/index.html"
+
+[[contributes.commands]]
+id = "restore"
+title = "MyBatis Log: Restore from Clipboard"
+category = "MyBatis Log"
+
+[[contributes.commands]]
+id = "toggle"
+title = "MyBatis Log: Start/Stop Capture"
+category = "MyBatis Log"
+
+[[contributes.commands]]
+id = "clear"
+title = "MyBatis Log: Clear All"
+category = "MyBatis Log"
+
+[[contributes.commands]]
+id = "open"
+title = "MyBatis Log: Open Tool Window"
+category = "MyBatis Log"
+
+[[contributes.commands]]
+id = "insert"
+title = "MyBatis Log: Insert Statement at Caret"
+category = "MyBatis Log"
+hidden = true
+
+[[contributes.commands]]
+id = "jump"
+title = "MyBatis Log: Open Linked Console Line"
+category = "MyBatis Log"
+hidden = true
+
+[[contributes.settings]]
+title = "MyBatis Log"
+
+[[contributes.settings.pages]]
+id = "parsing"
+title = "Parsing"
+schema = "settings.json"
+
+[[contributes.keymaps]]
+command = "open"
+key = "Ctrl+Alt+M"
+
+[[contributes.menus]]
+menu = "tools"
+command = "open"
+
+[[contributes.menus]]
+menu = "tools"
+command = "restore"
+
+[[contributes.menus]]
+menu = "tools"
+command = "clear"

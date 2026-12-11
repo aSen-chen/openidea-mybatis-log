@@ -1,0 +1,684 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MyBatis Log</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; height: 100vh; display: flex; flex-direction: column;
+    background: var(--openidea-bg); color: var(--openidea-fg);
+    font-family: var(--openidea-font-ui, system-ui, sans-serif);
+    font-size: var(--openidea-font-size, 13px);
+  }
+  header {
+    display: flex; align-items: center; gap: 6px; padding: 6px 8px;
+    border-bottom: 1px solid var(--openidea-border); flex: none;
+    min-height: var(--openidea-corner-inset-height, 0px);
+    padding-right: var(--openidea-corner-inset-width, 0px);
+  }
+  button {
+    font: inherit; padding: 3px 9px; border-radius: 4px; cursor: pointer;
+    border: 1px solid var(--openidea-border); background: var(--openidea-bg-elevated);
+    color: var(--openidea-fg);
+  }
+  button:hover { background: var(--openidea-bg-hover); }
+  button:disabled { opacity: .5; cursor: default; }
+  button.primary { border-color: var(--openidea-accent); color: var(--openidea-accent); }
+  button.on { background: var(--openidea-accent); color: var(--openidea-fg-on-accent); border-color: var(--openidea-accent); }
+  #lang { min-width: 40px; font-size: 12px; }
+  .spacer { flex: 1; }
+  .badge { font-size: 11px; padding: 1px 6px; border-radius: 8px; background: var(--openidea-bg-hover); color: var(--openidea-fg-muted); }
+  main { flex: 1; display: flex; min-height: 0; }
+  #list { width: 40%; min-width: 120px; overflow: auto; }
+  #detail { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  /* Drag handle between the statement list and the SQL pane. A 1px line drawn
+     down the middle keeps it visually identical to a plain border until hovered.
+     In stacked layout the same element becomes a horizontal handle. */
+  #splitter { flex: none; width: 10px; cursor: col-resize; position: relative; touch-action: none; }
+  #splitter::before {
+    content: ""; position: absolute; top: 0; bottom: 0; left: 4px; width: 1px;
+    background: var(--openidea-border);
+  }
+  #splitter:hover::before, #splitter.dragging::before {
+    left: 3px; width: 4px; background: var(--openidea-accent);
+  }
+  main.stack { flex-direction: column; }
+  main.stack #list { width: auto; height: 40%; min-width: 0; min-height: 80px; }
+  main.stack #splitter { width: auto; height: 10px; cursor: row-resize; }
+  main.stack #splitter::before {
+    top: 4px; left: 0; right: 0; bottom: auto; width: auto; height: 1px;
+  }
+  main.stack #splitter:hover::before, main.stack #splitter.dragging::before {
+    top: 3px; left: 0; width: auto; height: 4px;
+  }
+  body.resizing { user-select: none; }
+  body.resizing iframe, body.resizing pre { pointer-events: none; }
+  .row { padding: 5px 8px; cursor: pointer; border-bottom: 1px solid var(--openidea-border); display: flex; gap: 6px; align-items: baseline; }
+  .row:hover { background: var(--openidea-bg-hover); }
+  .row.sel { background: var(--openidea-bg-selected); }
+  .row .n { color: var(--openidea-fg-muted); font-variant-numeric: tabular-nums; font-size: 11px; }
+  .row .q { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--openidea-font-mono, monospace); font-size: 12px; }
+  .k { font-size: 10px; text-transform: uppercase; letter-spacing: .04em; padding: 0 4px; border-radius: 3px; flex: none; font-weight: 600; }
+  .k-select { color: var(--k-select, var(--openidea-info, #4aa3ff)); }
+  .k-insert { color: var(--k-insert, var(--openidea-success, #3fb950)); }
+  .k-update { color: var(--k-update, var(--openidea-warning, #d29922)); }
+  .k-delete { color: var(--k-delete, var(--openidea-danger, #f85149)); }
+  .k-unknown { color: var(--k-unknown, var(--openidea-fg-muted, #8b949e)); }
+  #detail header { border-bottom: 1px solid var(--openidea-border); }
+  pre {
+    flex: 1; margin: 0; padding: 10px 12px; overflow: auto; white-space: pre;
+    font-family: var(--openidea-font-mono, monospace); font-size: 12px; line-height: 1.5;
+  }
+  .empty { padding: 24px; color: var(--openidea-fg-muted); line-height: 1.7; }
+  .empty code { font-family: var(--openidea-font-mono, monospace); }
+  footer { flex: none; padding: 4px 8px; border-top: 1px solid var(--openidea-border); color: var(--openidea-fg-muted); font-size: 11px; }
+  #notice { color: var(--openidea-info, #4aa3ff); }
+  #notice.err { color: var(--openidea-danger, #f85149); }
+  /* Shared modal shell for the paste box and the display panel. */
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; padding: 24px; z-index: 10; }
+  .panel {
+    background: var(--openidea-bg); border: 1px solid var(--openidea-border); border-radius: 6px;
+    padding: 12px; display: flex; flex-direction: column; gap: 8px;
+    width: min(560px, 100%); max-height: min(560px, 100%);
+  }
+  .panel h3 { margin: 0; font-size: 13px; }
+  .field { display: flex; align-items: center; gap: 8px; }
+  .field > label { width: 110px; flex: none; color: var(--openidea-fg-muted); }
+  .field output { width: 42px; text-align: right; font-variant-numeric: tabular-nums; }
+  .field input[type="range"] { flex: 1; }
+  .swatches { display: flex; gap: 10px; flex-wrap: wrap; flex: 1; }
+  .swatch { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--openidea-fg-muted); }
+  .swatch input[type="color"] { width: 26px; height: 20px; padding: 0; border: 1px solid var(--openidea-border); border-radius: 3px; background: none; }
+  .seg { display: flex; gap: 0; }
+  .seg button { border-radius: 0; }
+  .seg button:first-child { border-radius: 4px 0 0 4px; }
+  .seg button:last-child { border-radius: 0 4px 4px 0; }
+  .seg button + button { border-left: none; }
+  .actions { display: flex; gap: 6px; justify-content: flex-end; align-items: center; }
+  .actions .hint { margin-right: auto; color: var(--openidea-fg-muted); font-size: 11px; }
+</style>
+</head>
+<body>
+<header>
+  <button id="toggle" class="on">Capture</button>
+  <button id="paste">From clipboard</button>
+  <button id="clear">Clear</button>
+  <span class="spacer"></span>
+  <span class="badge" id="count">0</span>
+  <button id="lang" title="Switch UI language">中文</button>
+  <button id="display">Display</button>
+  <button id="settings">Settings</button>
+</header>
+<main>
+  <div id="list"></div>
+  <div id="splitter" role="separator" aria-orientation="vertical"></div>
+  <div id="detail">
+    <header>
+      <button id="copy" disabled>Copy</button>
+      <button id="insert" disabled>Insert at caret</button>
+      <span class="spacer"></span>
+      <span class="badge" id="origin"></span>
+    </header>
+    <pre id="sql"></pre>
+  </div>
+</main>
+<footer><span id="notice"></span></footer>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let state = { running: false, entries: [], pending: false, prefs: null };
+  let selected = null;
+  // Local working copy of the display preferences: applied immediately on
+  // change, persisted to the plugin a moment later (see scheduleSave).
+  let prefs = { fontSize: 12, lineHeight: 1.5, colors: {}, copyMode: "pretty", layout: "side", splitSide: 0.4, splitStack: 0.4, lang: "en" };
+  let displayOpen = false;
+
+  const KINDS = ["select", "insert", "update", "delete", "unknown"];
+  const FALLBACK = { select: "#4aa3ff", insert: "#3fb950", update: "#d29922", delete: "#f85149", unknown: "#8b949e" };
+
+  // --- UI strings ------------------------------------------------------------
+  const I18N = {
+    en: {
+      capture: "Capture", capturing: "Capturing", paste: "From clipboard", clear: "Clear",
+      display: "Display", settings: "Settings", copy: "Copy", insert: "Insert at caret",
+      langBtn: "中文",
+      pasteTitle: "Paste the console log",
+      pasteHint: "Paste into the box, or run Tools ▸ MyBatis Log ▸ Restore from Clipboard",
+      cancel: "Cancel", restore: "Restore",
+      displayTitle: "Display",
+      fontSize: "Font size", lineHeight: "Line height", colors: "Statement colours",
+      copyGives: "Copy gives", formatted: "Formatted", rawOne: "Raw one-liner",
+      layout: "Layout", side: "Side by side", stack: "Stacked",
+      displayHint: "Changes apply immediately and are saved with the plugin.",
+      reset: "Reset", done: "Done",
+      resetTitle: "Restore every display preference to its default",
+      doneTitle: "Apply and close",
+      langTitle: "切换界面语言",
+      splitterTitle: "Drag to resize; double-click resets",
+      copyPrettyTitle: "Copy the formatted SQL",
+      copyRawTitle: "Copy the raw one-line SQL",
+      insertTitle: "Insert the statement at the caret of the active editor",
+      displayBtnTitle: "Font size, line height, colours, copy mode and layout",
+      settingsTitle: "Open this plugin's settings (parsing rules)",
+      pasteBtnTitle: "Restore statements from text on the clipboard",
+      clearTitle: "Remove every statement",
+      captureTitle: "Capture the Preparing:/Parameters: lines of the Run console",
+      emptyRunning: 'Waiting for <code>Preparing:</code> / <code>Parameters:</code> lines in the Run console.',
+      emptyIdle: 'Press <b>Capture</b> to read the Run console, or <b>From clipboard</b> to paste a log.',
+      emptyLog: 'Turn on <code>mybatis.configuration.log-impl=org.apache.ibatis.logging.stdout.StdOutImpl</code> in the application so the log prints both lines.',
+    },
+    zh: {
+      capture: "捕获", capturing: "捕获中", paste: "从剪贴板还原", clear: "清空",
+      display: "显示设置", settings: "解析设置", copy: "复制", insert: "插入到光标处",
+      langBtn: "EN",
+      pasteTitle: "粘贴控制台日志",
+      pasteHint: "粘贴到文本框，或运行 工具 ▸ MyBatis Log ▸ 从剪贴板还原",
+      cancel: "取消", restore: "还原",
+      displayTitle: "显示设置",
+      fontSize: "字体大小", lineHeight: "行间距", colors: "语句颜色",
+      copyGives: "复制内容", formatted: "格式化 SQL", rawOne: "原始单行",
+      layout: "布局", side: "左右分栏", stack: "上下分栏",
+      displayHint: "改动立即生效，并随插件保存。",
+      reset: "恢复默认", done: "完成",
+      resetTitle: "把全部显示设置还原为默认值",
+      doneTitle: "保存并关闭",
+      langTitle: "Switch UI language",
+      splitterTitle: "拖动调整分栏；双击复位",
+      copyPrettyTitle: "复制格式化后的 SQL",
+      copyRawTitle: "复制原始单行 SQL",
+      insertTitle: "把这条语句插入到当前编辑器的光标处",
+      displayBtnTitle: "字体大小、行间距、语句颜色、复制模式与布局",
+      settingsTitle: "打开本插件的设置页（解析规则）",
+      pasteBtnTitle: "从剪贴板文本还原语句",
+      clearTitle: "清空全部语句",
+      captureTitle: "捕获运行控制台中的 Preparing:/Parameters: 行",
+      emptyRunning: '正在等待运行控制台中的 <code>Preparing:</code> / <code>Parameters:</code> 行。',
+      emptyIdle: '点 <b>捕获</b> 读取运行控制台，或 <b>从剪贴板还原</b> 粘贴日志。',
+      emptyLog: '在应用中开启 <code>mybatis.configuration.log-impl=org.apache.ibatis.logging.stdout.StdOutImpl</code>，日志才会同时打印这两行。',
+    },
+  };
+  const t = (k) => (I18N[prefs.lang] && I18N[prefs.lang][k]) || I18N.en[k] || k;
+
+  const post = (message) => openidea.postMessage(JSON.stringify(message));
+
+  function notice(text, isError) {
+    const el = $("notice");
+    el.textContent = text || "";
+    el.className = isError ? "err" : "";
+    if (text) setTimeout(() => { if (el.textContent === text) el.textContent = ""; }, 4000);
+  }
+
+  // --- display preferences -------------------------------------------------
+
+  // Static chrome (header buttons, titles, splitter hint). Dynamic content
+  // (empty state, panel labels) picks up t() when it is rendered/opened.
+  function applyLang() {
+    $("toggle").textContent = state.running ? t("capturing") : t("capture");
+    $("toggle").title = t("captureTitle");
+    $("paste").textContent = t("paste");
+    $("paste").title = t("pasteBtnTitle");
+    $("clear").textContent = t("clear");
+    $("clear").title = t("clearTitle");
+    $("lang").textContent = t("langBtn");
+    $("lang").title = t("langTitle");
+    $("display").textContent = t("display");
+    $("display").title = t("displayBtnTitle");
+    $("settings").textContent = t("settings");
+    $("settings").title = t("settingsTitle");
+    $("copy").textContent = t("copy");
+    $("copy").title = prefs.copyMode === "raw" ? t("copyRawTitle") : t("copyPrettyTitle");
+    $("insert").textContent = t("insert");
+    $("insert").title = t("insertTitle");
+    $("splitter").title = t("splitterTitle");
+    document.documentElement.lang = prefs.lang === "zh" ? "zh-CN" : "en";
+  }
+
+  function kindColor(kind) {
+    return /^#[0-9a-fA-F]{6}$/.test((prefs.colors[kind] || "")) ? prefs.colors[kind] : FALLBACK[kind];
+  }
+
+  function applyPrefs() {
+    $("sql").style.fontSize = prefs.fontSize + "px";
+    $("sql").style.lineHeight = String(prefs.lineHeight);
+    for (const kind of KINDS) {
+      document.documentElement.style.setProperty("--k-" + kind, kindColor(kind));
+    }
+    const main = document.querySelector("main");
+    main.classList.toggle("stack", prefs.layout === "stack");
+    splitter.setAxis(prefs.layout === "stack" ? "h" : "w");
+    applyLang();
+  }
+
+  // Blend plugin-saved values into the working copy; absent keys keep defaults.
+  function loadPrefs(saved) {
+    const p = saved || {};
+    prefs = {
+      fontSize: clamp(Number(p.fontSize) || 12, 10, 20),
+      lineHeight: clamp(Number(p.lineHeight) || 1.5, 1, 2.5),
+      colors: Object.assign({}, FALLBACK, p.colors || {}),
+      copyMode: p.copyMode === "raw" ? "raw" : "pretty",
+      layout: p.layout === "stack" ? "stack" : "side",
+      splitSide: clamp(Number(p.splitSide) || 0.4, 0.05, 0.95),
+      splitStack: clamp(Number(p.splitStack) || 0.4, 0.05, 0.95),
+      lang: p.lang === "zh" ? "zh" : "en",
+    };
+    applyPrefs();
+  }
+
+  const clamp = (n, lo, hi) => Math.min(Math.max(n, lo), hi);
+
+  let saveTimer = null;
+  function scheduleSave() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => { saveTimer = null; post(saveMessage()); }, 350);
+  }
+  // Send the given keys right now; used where the debounced timer could be
+  // dropped (dialog close) or where a narrow message is wanted (drag end).
+  function flushSave(extra) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    post(Object.assign(saveMessage(), extra || {}));
+  }
+  const saveMessage = () => ({
+    op: "save-prefs",
+    fontSize: prefs.fontSize,
+    lineHeight: prefs.lineHeight,
+    colors: prefs.colors,
+    copyMode: prefs.copyMode,
+    layout: prefs.layout,
+    splitSide: prefs.splitSide,
+    splitStack: prefs.splitStack,
+    lang: prefs.lang,
+  });
+
+  // --- statement list -------------------------------------------------------
+
+  function render() {
+    $("toggle").classList.toggle("on", state.running);
+    $("toggle").textContent = state.running ? t("capturing") : t("capture");
+    $("count").textContent = state.entries.length + (state.pending ? " +1" : "");
+
+    const list = $("list");
+    list.textContent = "";
+    if (!state.entries.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.innerHTML =
+        t(state.running ? "emptyRunning" : "emptyIdle") +
+        "<br><br>" + t("emptyLog");
+      list.appendChild(empty);
+    }
+    for (const entry of state.entries) {
+      const row = document.createElement("div");
+      row.className = "row" + (entry.id === selected ? " sel" : "");
+      row.dataset.id = entry.id;
+      const n = document.createElement("span");
+      n.className = "n";
+      n.textContent = state.entries.indexOf(entry) + 1;
+      const k = document.createElement("span");
+      k.className = "k k-" + entry.kind;
+      k.textContent = entry.kind.slice(0, 3);
+      const q = document.createElement("span");
+      q.className = "q";
+      q.textContent = entry.preview;
+      row.append(n, k, q);
+      row.onclick = () => { selected = entry.id; render(); };
+      row.ondblclick = () => post({ op: "insert", id: entry.id });
+      list.appendChild(row);
+    }
+
+    const current = state.entries.find((e) => e.id === selected);
+    $("copy").disabled = !current;
+    $("insert").disabled = !current;
+    $("sql").textContent = current ? current.pretty : "";
+    // The SQL text itself takes the colour of the selected statement's kind.
+    $("sql").style.color = current ? kindColor(current.kind) : "";
+    $("origin").textContent = current ? (current.prefix || "").trim() : "";
+    const row = list.querySelector(".row.sel");
+    if (row) row.scrollIntoView({ block: "nearest" });
+  }
+
+  $("toggle").onclick = () => post({ op: "toggle" });
+  $("clear").onclick = () => post({ op: "clear" });
+  $("copy").onclick = () => selected && post({ op: "copy", id: selected });
+  $("insert").onclick = () => selected && post({ op: "insert", id: selected });
+  $("settings").onclick = () => post({ op: "settings" });
+  $("paste").onclick = openPaste;
+  $("display").onclick = openDisplay;
+  $("lang").onclick = () => {
+    prefs.lang = prefs.lang === "zh" ? "en" : "zh";
+    applyPrefs();
+    render();
+    scheduleSave();
+  };
+
+  // --- splitter (works for both layouts) ------------------------------------
+
+  const splitter = (() => {
+    const main = document.querySelector("main");
+    const handle = $("splitter");
+    const list = $("list");
+    let dragging = false;
+    // "w": list takes a width, handle is vertical (side-by-side layout).
+    // "h": list takes a height, handle is horizontal (stacked layout).
+    let axis = "w";
+
+    // The ratio lives in the plugin's prefs (sent with `save-prefs`), not in
+    // this frame's localStorage: a sandboxed frame has an opaque origin where
+    // localStorage silently fails, which is what reset the panes before.
+    const savedRatio = () => (axis === "w" ? prefs.splitSide : prefs.splitStack);
+    const setRatio = (v) => {
+      if (axis === "w") {
+        if (prefs.splitSide !== v) { prefs.splitSide = v; flushSave(); }
+      } else if (prefs.splitStack !== v) {
+        prefs.splitStack = v;
+        flushSave();
+      }
+    };
+
+    const paneSize = () => (axis === "w" ? main.getBoundingClientRect().width : main.getBoundingClientRect().height);
+
+    const apply = (value) => {
+      const min = axis === "w" ? 120 : 80;
+      const max = Math.max(min, paneSize() - 160);
+      const v = Math.min(Math.max(value, min), max);
+      if (axis === "w") {
+        list.style.height = "";
+        list.style.width = v + "px";
+      } else {
+        list.style.width = "";
+        list.style.height = v + "px";
+      }
+      return v;
+    };
+
+    const applySaved = () => {
+      apply(paneSize() * savedRatio());
+    };
+
+    // Called on layout switches: give the frame a tick to lay out first.
+    const setAxis = (next) => { axis = next; requestAnimationFrame(applySaved); };
+
+    // The move/up listeners live on `window`, not on the 10px handle: pointer
+    // capture is unreliable in this sandboxed frame, and without it the drag
+    // dies the moment the cursor leaves the handle.
+    const onMove = (e) => {
+      if (!dragging) return;
+      const box = main.getBoundingClientRect();
+      apply(axis === "w" ? e.clientX - box.left : e.clientY - box.top);
+      e.preventDefault();
+    };
+    const stop = () => {
+      if (!dragging) return;
+      dragging = false;
+      handle.classList.remove("dragging");
+      document.body.classList.remove("resizing");
+      document.body.style.cursor = "";
+      // Persist as a fraction of the pane, so a resized tool window keeps the
+      // proportion the user chose.
+      const size = axis === "w" ? list.getBoundingClientRect().width : list.getBoundingClientRect().height;
+      setRatio(Math.round((size / paneSize()) * 100) / 100);
+    };
+
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      dragging = true;
+      handle.classList.add("dragging");
+      document.body.classList.add("resizing");
+      document.body.style.cursor = axis === "w" ? "col-resize" : "row-resize";
+      try { handle.setPointerCapture(e.pointerId); } catch {}
+      e.preventDefault();
+      e.stopPropagation();
+    });
+
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", stop, true);
+    window.addEventListener("pointercancel", stop, true);
+    // Belt and braces: some embedded Chromium builds only deliver mouse events.
+    window.addEventListener("mousemove", (e) => { if (dragging) onMove(e); }, true);
+    window.addEventListener("mouseup", stop, true);
+
+    // Double-click resets to the default 40%.
+    handle.addEventListener("dblclick", () => {
+      apply(paneSize() * 0.4);
+      setRatio(0.4);
+    });
+
+    // Keep a too-wide list inside the pane when the window shrinks.
+    window.addEventListener("resize", () => {
+      if (!dragging) applySaved();
+    });
+
+    return { setAxis, isDragging: () => dragging };
+  })();
+
+  // --- paste box -------------------------------------------------------------
+
+  // Reading the frame's own clipboard needs a browser permission this sandbox
+  // cannot grant, so the page never asks: the log is pasted into the box, and
+  // the "Restore from Clipboard" command reads it on the plugin side.
+  function openPaste() {
+    const box = document.createElement("div");
+    box.className = "modal";
+    const panel = document.createElement("div");
+    panel.className = "panel";
+    panel.style.height = "min(520px, 100%)";
+    const title = document.createElement("h3");
+    title.textContent = t("pasteTitle");
+    const area = document.createElement("textarea");
+    area.placeholder = "Preparing: select ...\nParameters: 1(Long), x(String)";
+    area.style.cssText =
+      "flex:1;width:100%;resize:none;font-family:var(--openidea-font-mono,monospace);font-size:12px;" +
+      "background:var(--openidea-bg-input);color:var(--openidea-fg);border:1px solid var(--openidea-border);" +
+      "border-radius:4px;padding:8px";
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const hint = document.createElement("span");
+    hint.className = "hint";
+    hint.textContent = t("pasteHint");
+    const cancel = document.createElement("button");
+    cancel.textContent = t("cancel");
+    const ok = document.createElement("button");
+    ok.textContent = t("restore");
+    ok.className = "primary";
+    const close = () => box.remove();
+    cancel.onclick = close;
+    ok.onclick = () => {
+      if (area.value.trim()) post({ op: "restore-text", text: area.value });
+      close();
+    };
+    box.onclick = (e) => { if (e.target === box) close(); };
+    box.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") close();
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) ok.click();
+      e.stopPropagation();
+    });
+    actions.append(hint, cancel, ok);
+    panel.append(title, area, actions);
+    box.appendChild(panel);
+    document.body.appendChild(box);
+    area.focus();
+  }
+
+  // --- display panel ----------------------------------------------------------
+
+  function openDisplay() {
+    displayOpen = true;
+    const box = document.createElement("div");
+    box.className = "modal";
+    const panel = document.createElement("div");
+    panel.className = "panel";
+    const title = document.createElement("h3");
+    title.textContent = t("displayTitle");
+
+    const rowFont = document.createElement("div");
+    rowFont.className = "field";
+    const fontLabel = document.createElement("label");
+    fontLabel.textContent = t("fontSize");
+    const font = document.createElement("input");
+    font.type = "range"; font.min = "10"; font.max = "20"; font.step = "1"; font.value = String(prefs.fontSize);
+    const fontOut = document.createElement("output");
+    fontOut.textContent = prefs.fontSize + "px";
+    rowFont.append(fontLabel, font, fontOut);
+
+    const rowLine = document.createElement("div");
+    rowLine.className = "field";
+    const lineLabel = document.createElement("label");
+    lineLabel.textContent = t("lineHeight");
+    const line = document.createElement("input");
+    line.type = "range"; line.min = "1"; line.max = "2.5"; line.step = "0.1"; line.value = String(prefs.lineHeight);
+    const lineOut = document.createElement("output");
+    lineOut.textContent = prefs.lineHeight.toFixed(1);
+    rowLine.append(lineLabel, line, lineOut);
+
+    const rowColors = document.createElement("div");
+    rowColors.className = "field";
+    const colorsLabel = document.createElement("label");
+    colorsLabel.textContent = t("colors");
+    colorsLabel.style.width = "110px";
+    const swatches = document.createElement("div");
+    swatches.className = "swatches";
+    const colorInputs = {};
+    for (const kind of KINDS) {
+      const wrap = document.createElement("label");
+      wrap.className = "swatch";
+      const pick = document.createElement("input");
+      pick.type = "color";
+      pick.value = kindColor(kind);
+      colorInputs[kind] = pick;
+      const demo = document.createElement("span");
+      demo.className = "k k-" + kind;
+      demo.textContent = kind.slice(0, 3).toUpperCase();
+      wrap.append(pick, demo, document.createTextNode(kind));
+      swatches.appendChild(wrap);
+    }
+    rowColors.append(colorsLabel, swatches);
+
+    const rowCopy = document.createElement("div");
+    rowCopy.className = "field";
+    const copyLabel = document.createElement("label");
+    copyLabel.textContent = t("copyGives");
+    const copySeg = document.createElement("div");
+    copySeg.className = "seg";
+    const btnPretty = document.createElement("button");
+    btnPretty.textContent = t("formatted");
+    btnPretty.title = t("copyPrettyTitle");
+    const btnRaw = document.createElement("button");
+    btnRaw.textContent = t("rawOne");
+    btnRaw.title = t("copyRawTitle");
+    copySeg.append(btnPretty, btnRaw);
+    rowCopy.append(copyLabel, copySeg);
+
+    const rowLayout = document.createElement("div");
+    rowLayout.className = "field";
+    const layoutLabel = document.createElement("label");
+    layoutLabel.textContent = t("layout");
+    const layoutSeg = document.createElement("div");
+    layoutSeg.className = "seg";
+    const btnSide = document.createElement("button");
+    btnSide.textContent = t("side");
+    const btnStack = document.createElement("button");
+    btnStack.textContent = t("stack");
+    layoutSeg.append(btnSide, btnStack);
+    rowLayout.append(layoutLabel, layoutSeg);
+
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    const hint = document.createElement("span");
+    hint.className = "hint";
+    hint.textContent = t("displayHint");
+    const reset = document.createElement("button");
+    reset.textContent = t("reset");
+    reset.title = t("resetTitle");
+    const done = document.createElement("button");
+    done.textContent = t("done");
+    done.className = "primary";
+    done.title = t("doneTitle");
+
+    // -- wiring: apply locally, persist debounced -----------------------------
+    // Every close path flushes the pending save first: the timer alone could
+    // be dropped by an unloading frame and the change would be lost.
+    const close = () => { displayOpen = false; flushSave(); box.remove(); };
+
+    const syncSegs = () => {
+      btnPretty.classList.toggle("on", prefs.copyMode === "pretty");
+      btnRaw.classList.toggle("on", prefs.copyMode === "raw");
+      btnSide.classList.toggle("on", prefs.layout === "side");
+      btnStack.classList.toggle("on", prefs.layout === "stack");
+    };
+
+    font.oninput = () => {
+      prefs.fontSize = clamp(Number(font.value), 10, 20);
+      fontOut.textContent = prefs.fontSize + "px";
+      applyPrefs(); scheduleSave();
+    };
+    line.oninput = () => {
+      prefs.lineHeight = clamp(Number(line.value), 1, 2.5);
+      lineOut.textContent = prefs.lineHeight.toFixed(1);
+      applyPrefs(); scheduleSave();
+    };
+    for (const kind of KINDS) {
+      colorInputs[kind].oninput = () => {
+        prefs.colors[kind] = colorInputs[kind].value;
+        applyPrefs(); render(); scheduleSave();
+      };
+    }
+    btnPretty.onclick = () => { prefs.copyMode = "pretty"; syncSegs(); applyPrefs(); scheduleSave(); };
+    btnRaw.onclick = () => { prefs.copyMode = "raw"; syncSegs(); applyPrefs(); scheduleSave(); };
+    btnSide.onclick = () => { prefs.layout = "side"; syncSegs(); applyPrefs(); scheduleSave(); };
+    btnStack.onclick = () => { prefs.layout = "stack"; syncSegs(); applyPrefs(); scheduleSave(); };
+    reset.onclick = () => {
+      // Drop the queued save first, or it would land after the reset and
+      // re-write the old values.
+      clearTimeout(saveTimer); saveTimer = null;
+      displayOpen = false;
+      post({ op: "reset-prefs" });
+      box.remove();
+    };
+    done.onclick = close;
+    box.onclick = (e) => { if (e.target === box) close(); };
+    box.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") close();
+      e.stopPropagation();
+    });
+
+    syncSegs();
+    actions.append(hint, reset, done);
+    panel.append(title, rowFont, rowLine, rowColors, rowCopy, rowLayout, actions);
+    box.appendChild(panel);
+    document.body.appendChild(box);
+  }
+
+  // --- plugin messages ---------------------------------------------------------
+
+  openidea.onMessage((raw) => {
+    let m;
+    try { m = JSON.parse(raw); } catch { return; }
+    if (m.op === "state") {
+      state = m;
+      if (selected && !state.entries.some((e) => e.id === selected)) selected = null;
+      if (selected === null && state.entries.length) selected = state.entries[state.entries.length - 1].id;
+      // Adopt the plugin's saved prefs only when no local edit is in flight:
+      // while the panel is open, a save is queued, or the splitter is being
+      // dragged, a state push must not clobber the values being tweaked.
+      if (!displayOpen && !saveTimer && !splitter.isDragging()) loadPrefs(state.prefs);
+      render();
+    } else if (m.op === "notice") {
+      notice(m.message);
+    } else if (m.op === "clipboard") {
+      const box = document.querySelector("textarea");
+      if (box) { box.value = m.text || ""; box.focus(); }
+    } else if (m.op === "error") {
+      notice(m.message, true);
+    }
+  });
+
+  post({ op: "refresh" });
+  loadPrefs(null);
+  render();
+})();
+</script>
+</body>
+</html>
