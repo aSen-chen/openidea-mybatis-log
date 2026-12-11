@@ -4,6 +4,8 @@
 
 把 MyBatis 打到运行控制台里的 `Preparing:` / `Parameters:` 两行还原成完整、可执行的 SQL —— 点一下即可查看、复制,或直接插入到当前编辑器的光标处。
 
+![工具窗口:已捕获的语句列表与格式化 SQL](docs/screenshot-captured.png)
+
 ## 功能
 
 - **捕获** —— 订阅运行控制台,应用运行时实时还原每一对语句。不开捕获就不会从控制台收集;关掉捕获立即停止。
@@ -13,6 +15,8 @@
 - **插入到光标处** —— 双击语句或点按钮,把 SQL 插入当前编辑器的光标位置(支持多光标)。
 - **控制台链接** —— 任何运行控制台里的 `Preparing:` 行都会变成一个链接,点击打开本工具窗口。
 - **显示设置** —— 字体大小、行间距、五类语句颜色、复制模式(格式化 / 原始单行)、左右或上下分栏、界面语言(English / 中文)。全部即时生效并持久保存。
+
+  ![显示设置面板](docs/screenshot-display-zh.png)
 - **历史记录** —— 语句跨 IDE 重启保留(有上限,先淘汰最旧的;上限与解析前缀可在插件设置页调整)。
 
 ## 为什么需要这些能力
@@ -49,6 +53,10 @@ mybatis:
   configuration:
     log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
 ```
+
+控制台还没打出这两行时,工具窗口处于等待状态:
+
+![等待 Preparing:/Parameters: 行](docs/screenshot-empty-zh.png)
 
 ## 许可证
 
