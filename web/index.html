@@ -129,6 +129,7 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   let state = { running: false, entries: [], pending: false, prefs: null };
+  // Statement ids start at 0, so "no selection" is null — never falsy 0.
   let selected = null;
   // Local working copy of the display preferences: applied immediately on
   // change, persisted to the plugin a moment later (see scheduleSave).
@@ -342,8 +343,8 @@
 
   $("toggle").onclick = () => post({ op: "toggle" });
   $("clear").onclick = () => post({ op: "clear" });
-  $("copy").onclick = () => selected && post({ op: "copy", id: selected });
-  $("insert").onclick = () => selected && post({ op: "insert", id: selected });
+  $("copy").onclick = () => { if (selected !== null) post({ op: "copy", id: selected }); };
+  $("insert").onclick = () => { if (selected !== null) post({ op: "insert", id: selected }); };
   $("settings").onclick = () => post({ op: "settings" });
   $("paste").onclick = openPaste;
   $("display").onclick = openDisplay;
@@ -658,7 +659,7 @@
     try { m = JSON.parse(raw); } catch { return; }
     if (m.op === "state") {
       state = m;
-      if (selected && !state.entries.some((e) => e.id === selected)) selected = null;
+      if (selected !== null && !state.entries.some((e) => e.id === selected)) selected = null;
       if (selected === null && state.entries.length) selected = state.entries[state.entries.length - 1].id;
       // Adopt the plugin's saved prefs only when no local edit is in flight:
       // while the panel is open, a save is queued, or the splitter is being

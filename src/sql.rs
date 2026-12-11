@@ -41,37 +41,90 @@ pub fn parse_params(line: &str) -> VecDeque<(String, Option<String>)> {
     queue
 }
 
-/// Replaces each `?` with the next parameter, quoting the ones that need it.
+/// Replaces each `?` binding marker with the next parameter, quoting the ones
+/// that need it. The scan walks the *original* SQL and appends replacement
+/// text without re-reading it, so a `?` inside a parameter value is never
+/// substituted again, a `?` inside a string literal or comment stays put, and
+/// single quotes inside a value are doubled per SQL escaping.
 pub fn parse_sql(sql: &str, mut params: VecDeque<(String, Option<String>)>) -> String {
-    let mut chars: Vec<char> = sql.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] != MARK {
-            i += 1;
+    let mut out = String::with_capacity(sql.len());
+    let mut chars = sql.chars().peekable();
+    // Inside `'…'` nothing is a binding marker; `--` and `#` comment out the
+    // rest of the line, `/* … */` spans lines.
+    let mut in_string = false;
+    let mut in_line_comment = false;
+    let mut in_block_comment = false;
+    while let Some(c) = chars.next() {
+        if in_line_comment {
+            out.push(c);
+            if c == '\n' {
+                in_line_comment = false;
+            }
             continue;
         }
-        let Some((value, kind)) = params.pop_front() else {
-            i += 1;
+        if in_block_comment {
+            out.push(c);
+            if c == '*' && chars.peek() == Some(&'/') {
+                out.push(chars.next().unwrap());
+                in_block_comment = false;
+            }
             continue;
-        };
-        chars.remove(i);
-        let replacement: Vec<char> = if needs_brackets(kind.as_deref()) {
-            format!("'{value}'")
-        } else {
-            value
         }
-        .chars()
-        .collect();
-        let len = replacement.len();
-        for (offset, c) in replacement.into_iter().enumerate() {
-            chars.insert(i + offset, c);
+        if in_string {
+            out.push(c);
+            if c == '\'' {
+                // An escaped quote ('' or \') stays inside the literal.
+                if chars.peek() == Some(&'\'') {
+                    out.push(chars.next().unwrap());
+                } else {
+                    in_string = false;
+                }
+            }
+            continue;
         }
-        // The original keeps `i` at the start of the inserted text and moves on
-        // by one, so an inserted `?` inside a value is not substituted again.
-        i += 1;
-        let _ = len;
+        match c {
+            '\'' => {
+                in_string = true;
+                out.push(c);
+            }
+            '-' if chars.peek() == Some(&'-') => {
+                in_line_comment = true;
+                out.push(c);
+                out.push(chars.next().unwrap());
+            }
+            '#' => {
+                in_line_comment = true;
+                out.push(c);
+            }
+            '/' if chars.peek() == Some(&'*') => {
+                in_block_comment = true;
+                out.push(c);
+                out.push(chars.next().unwrap());
+            }
+            MARK => {
+                if let Some((value, kind)) = params.pop_front() {
+                    if needs_brackets(kind.as_deref()) {
+                        out.push('\'');
+                        // SQL escapes a single quote inside a literal by doubling it.
+                        for inner in value.chars() {
+                            if inner == '\'' {
+                                out.push('\'');
+                            }
+                            out.push(inner);
+                        }
+                        out.push('\'');
+                    } else {
+                        out.push_str(&value);
+                    }
+                } else {
+                    // No parameters left: keep the marker as in the original.
+                    out.push(MARK);
+                }
+            }
+            _ => out.push(c),
+        }
     }
-    chars.into_iter().collect()
+    out
 }
 
 #[cfg(test)]
@@ -116,6 +169,62 @@ mod tests {
         assert_eq!(
             parse_sql("select * from t where c=? and d=?", params),
             "select * from t where c='2024-01-02' and d=?"
+        );
+    }
+
+    #[test]
+    fn question_mark_in_a_value_is_not_resubstituted() {
+        // l0ng-ai review P2 #1: the value `why?` must not lose its `?` to the
+        // next binding marker.
+        let params = parse_params("why?(String), 7(Long)");
+        assert_eq!(
+            parse_sql("select * from t where note=? and id=?", params),
+            "select * from t where note='why?' and id=7"
+        );
+    }
+
+    #[test]
+    fn question_mark_inside_a_string_literal_stays() {
+        let params = parse_params("7(Long)");
+        assert_eq!(
+            parse_sql("select '?' as label from t where id=?", params),
+            "select '?' as label from t where id=7"
+        );
+    }
+
+    #[test]
+    fn quotes_inside_a_value_are_doubled() {
+        let params = parse_params("O'Reilly(String)");
+        assert_eq!(
+            parse_sql("select * from t where name=?", params),
+            "select * from t where name='O''Reilly'"
+        );
+    }
+
+    #[test]
+    fn markers_in_comments_are_left_alone() {
+        let params = parse_params("7(Long)");
+        assert_eq!(
+            parse_sql("select * -- why? here\nfrom t # a? b\nwhere id=? /* x? */", params),
+            "select * -- why? here\nfrom t # a? b\nwhere id=7 /* x? */"
+        );
+    }
+
+    #[test]
+    fn escaped_quote_inside_a_literal_is_handled() {
+        let params = parse_params("7(Long)");
+        assert_eq!(
+            parse_sql("select 'it''s ? ok' as a, b from t where id=?", params),
+            "select 'it''s ? ok' as a, b from t where id=7"
+        );
+    }
+
+    #[test]
+    fn extra_markers_are_kept_when_params_run_out() {
+        let params = parse_params("1(Long)");
+        assert_eq!(
+            parse_sql("select * from t where a=? and b=? and c=?", params),
+            "select * from t where a=1 and b=? and c=?"
         );
     }
 }

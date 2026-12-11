@@ -115,14 +115,20 @@ impl Prefs {
     }
 }
 
+/// Per-run parser state: which `Preparing:` line is waiting and what partial
+/// line has been seen. Keyed by run id (and stream for chunk assembly), so
+/// two concurrent runs never pair each other's lines.
+#[derive(Default)]
+struct RunState {
+    pending: Option<String>,
+    partial: String,
+}
+
 #[derive(Default)]
 struct MyBatisLog {
     entries: Vec<Entry>,
     next_id: u64,
-    /// The `Preparing:` line waiting for its `Parameters:` line.
-    pending: Option<String>,
-    /// Lines already seen from `run-output`, so a chunk split mid-line is joined.
-    partial: String,
+    runs: std::collections::HashMap<String, RunState>,
     running: bool,
 }
 
@@ -182,24 +188,25 @@ impl MyBatisLog {
     }
 
     /// Feeds one complete console line through the filter, mirroring
-    /// `MyBatisLogConsoleFilter.applyFilter`.
-    fn feed_line(&mut self, line: &str) {
+    /// `MyBatisLogConsoleFilter.applyFilter`. `runs` is the per-run state this
+    /// line belongs to; callers key it by run id so concurrent runs stay apart.
+    fn feed_line(&mut self, line: &str, run: &mut RunState) {
         let preparing = self.preparing();
         let parameters = self.parameters();
 
         for keyword in self.keywords() {
             if line.contains(&keyword) {
-                self.pending = None;
+                run.pending = None;
                 return;
             }
         }
 
         if line.contains(&preparing) {
-            self.pending = Some(line.to_owned());
+            run.pending = Some(line.to_owned());
             return;
         }
 
-        let Some(pending) = self.pending.clone() else { return };
+        let Some(pending) = run.pending.clone() else { return };
 
         if !line.contains(&parameters) {
             return;
@@ -220,23 +227,43 @@ impl MyBatisLog {
 
         let params = sql::parse_params(&param_text);
         let whole = sql::parse_sql(&template, params);
-        self.pending = None;
+        run.pending = None;
         self.push(prefix, whole.trim_end_matches(['\r', '\n']).to_owned());
     }
 
-    fn feed_chunk(&mut self, text: &str) {
+    fn feed_chunk(&mut self, text: &str, run_id: &str, stream: &str) {
         if !self.running {
             return;
         }
-        self.partial.push_str(text);
-        while let Some(at) = self.partial.find('\n') {
-            let line: String = self.partial.drain(..=at).collect();
-            self.feed_line(line.trim_end_matches(['\r', '\n']));
+        // Chunk assembly is per (run, stream): a line split across events of
+        // one stream is joined, but stdout and stderr never mix.
+        let key = format!("{run_id}\u{1}{stream}");
+        let run = self.runs.entry(key.clone()).or_default();
+        run.partial.push_str(text);
+        let mut lines: Vec<String> = Vec::new();
+        while let Some(at) = run.partial.find('\n') {
+            let line: String = run.partial.drain(..=at).collect();
+            lines.push(line.trim_end_matches(['\r', '\n']).to_owned());
         }
         // A console that never ends the line (a progress line) must not grow forever.
-        if self.partial.len() > 1 << 20 {
-            self.partial.clear();
+        if run.partial.len() > 1 << 20 {
+            run.partial.clear();
         }
+        // `run` borrows the map entry; drop it before calling `feed_line`,
+        // which needs `&mut self` for the settings and the entry list.
+        drop(run);
+        for line in lines {
+            if let Some(run) = self.runs.get_mut(&key) {
+                let mut state = std::mem::take(run);
+                self.feed_line(&line, &mut state);
+                *self.runs.get_mut(&key).unwrap() = state;
+            }
+        }
+        // Drop runs that finished cleanly and hold nothing pending, so the map
+        // cannot grow without bound across many short runs.
+        self.runs.retain(|_, state| {
+            state.pending.is_some() || !state.partial.is_empty()
+        });
     }
 }
 
@@ -292,7 +319,7 @@ fn push_state(view: &str, plugin: &MyBatisLog) {
         "op": "state",
         "running": plugin.running,
         "entries": entries,
-        "pending": plugin.pending.is_some(),
+        "pending": plugin.runs.values().any(|r| r.pending.is_some()),
         "prefs": {
             "fontSize": prefs.font_size(),
             "lineHeight": prefs.line_height(),
@@ -343,8 +370,11 @@ impl MyBatisLog {
     fn restore_from_text(&mut self, text: &str) {
         let mut lines = 0usize;
         let before = self.entries.len();
+        // Pasted text is one logical run: its pending/partial state lives in a
+        // scratch entry, not in any real run's slot.
+        let mut run = RunState::default();
         for line in text.lines() {
-            self.feed_line(line.trim_end_matches('\r'));
+            self.feed_line(line.trim_end_matches('\r'), &mut run);
             lines += 1;
         }
         let added = self.entries.len().saturating_sub(before);
@@ -407,8 +437,7 @@ impl Plugin for MyBatisLog {
             }
             "clear" => {
                 self.entries.clear();
-                self.pending = None;
-                self.partial.clear();
+                self.runs.clear();
                 self.save();
                 push_state(VIEW, self);
                 Ok(Some("Cleared".into()))
@@ -459,7 +488,14 @@ impl Plugin for MyBatisLog {
                 Event::Other { kind, data } if kind == "run-output" => {
                     if let Ok(value) = serde_json::from_str::<serde_json::Value>(data) {
                         if let Some(text) = value.get("text").and_then(|t| t.as_str()) {
-                            self.feed_chunk(text);
+                            // Key the parser state by run and stream: two
+                            // concurrent runs must never pair each other's
+                            // Preparing:/Parameters: lines. Events without an
+                            // id share one bucket, which keeps single-run
+                            // behaviour unchanged.
+                            let run_id = value.get("runId").and_then(|v| v.as_str()).unwrap_or("");
+                            let stream = value.get("stream").and_then(|v| v.as_str()).unwrap_or("");
+                            self.feed_chunk(text, run_id, stream);
                         }
                     }
                 }
@@ -507,8 +543,7 @@ impl Views for MyBatisLog {
             }
             "clear" => {
                 self.entries.clear();
-                self.pending = None;
-                self.partial.clear();
+                self.runs.clear();
                 self.save();
                 push_state(view, self);
             }
@@ -632,3 +667,65 @@ impl Views for MyBatisLog {
 }
 
 register_plugin!(MyBatisLog, views);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Feeds whole lines through one run's state, like a console would.
+    /// `push_state` needs a host (settings lookup), so each test installs the
+    /// SDK's mock host first.
+    fn feed(plugin: &mut MyBatisLog, run: &mut RunState, lines: &[&str]) {
+        for line in lines {
+            plugin.feed_line(line, run);
+        }
+    }
+
+    #[test]
+    fn concurrent_runs_pair_their_own_lines() {
+        // l0ng-ai review P2 #2: run A's Preparing must not take run B's
+        // Parameters. Two interleaved runs each yield their own statement.
+        let _mock = openidea_plugin::mock::MockHost::install();
+        let mut plugin = MyBatisLog::default();
+        let mut a = RunState::default();
+        let mut b = RunState::default();
+        feed(&mut plugin, &mut a, &["run-a: Preparing: select * from a where id=?"]);
+        feed(&mut plugin, &mut b, &["run-b: Preparing: select * from b where id=?"]);
+        feed(&mut plugin, &mut a, &["run-a: Parameters: 1(Long)"]);
+        feed(&mut plugin, &mut b, &["run-b: Parameters: 2(Long)"]);
+        let sqls: Vec<&str> = plugin.entries.iter().map(|e| e.sql.as_str()).collect();
+        assert_eq!(sqls, ["select * from a where id=1", "select * from b where id=2"]);
+    }
+
+    #[test]
+    fn question_mark_in_a_value_is_not_resubstituted_through_the_pipeline() {
+        // l0ng-ai review P2 #1 end-to-end: a `?` inside a parameter value
+        // survives, and the second marker still gets the second parameter.
+        let _mock = openidea_plugin::mock::MockHost::install();
+        let mut plugin = MyBatisLog::default();
+        let mut run = RunState::default();
+        feed(
+            &mut plugin,
+            &mut run,
+            &[
+                "Preparing: select * from t where note=? and id=?",
+                "Parameters: why?(String), 7(Long)",
+            ],
+        );
+        assert_eq!(plugin.entries[0].sql, "select * from t where note='why?' and id=7");
+    }
+
+    #[test]
+    fn a_run_without_its_own_id_shares_the_default_bucket() {
+        // Events without runId land in one bucket and still pair correctly
+        // when their lines do not interleave with another run's.
+        let _mock = openidea_plugin::mock::MockHost::install();
+        let mut plugin = MyBatisLog { running: true, ..MyBatisLog::default() };
+        plugin.feed_chunk("Preparing: select * from x where id=?\n", "", "");
+        plugin.feed_chunk("Parameters: 9(Long)\n", "", "");
+        assert_eq!(plugin.entries.len(), 1);
+        assert_eq!(plugin.entries[0].sql, "select * from x where id=9");
+        // The scratch bucket is cleaned up once the pair completed.
+        assert!(!plugin.runs.values().any(|r| r.pending.is_some() || !r.partial.is_empty()));
+    }
+}
