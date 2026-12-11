@@ -46,11 +46,14 @@ pub fn parse_params(line: &str) -> VecDeque<(String, Option<String>)> {
 /// text without re-reading it, so a `?` inside a parameter value is never
 /// substituted again, a `?` inside a string literal or comment stays put, and
 /// single quotes inside a value are doubled per SQL escaping.
+///
+/// Dialect notes: `#` does **not** start a comment — it is the PostgreSQL
+/// JSON operator (`#>`, `#>>`); line comments are `--` only. Inside a
+/// literal, both `''` and backslash escapes (`\'`, `\\`) keep the string
+/// open, which matches MySQL's default (NO_BACKSLASH_ESCAPES off).
 pub fn parse_sql(sql: &str, mut params: VecDeque<(String, Option<String>)>) -> String {
     let mut out = String::with_capacity(sql.len());
     let mut chars = sql.chars().peekable();
-    // Inside `'…'` nothing is a binding marker; `--` and `#` comment out the
-    // rest of the line, `/* … */` spans lines.
     let mut in_string = false;
     let mut in_line_comment = false;
     let mut in_block_comment = false;
@@ -72,9 +75,15 @@ pub fn parse_sql(sql: &str, mut params: VecDeque<(String, Option<String>)>) -> S
         }
         if in_string {
             out.push(c);
-            if c == '\'' {
-                // An escaped quote ('' or \') stays inside the literal.
+            if c == '\\' {
+                // Backslash escape inside a literal (MySQL default): the next
+                // character — a quote or a backslash — is consumed verbatim.
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            } else if c == '\'' {
                 if chars.peek() == Some(&'\'') {
+                    // Doubled quote stays inside the literal.
                     out.push(chars.next().unwrap());
                 } else {
                     in_string = false;
@@ -91,10 +100,6 @@ pub fn parse_sql(sql: &str, mut params: VecDeque<(String, Option<String>)>) -> S
                 in_line_comment = true;
                 out.push(c);
                 out.push(chars.next().unwrap());
-            }
-            '#' => {
-                in_line_comment = true;
-                out.push(c);
             }
             '/' if chars.peek() == Some(&'*') => {
                 in_block_comment = true;
@@ -205,8 +210,36 @@ mod tests {
     fn markers_in_comments_are_left_alone() {
         let params = parse_params("7(Long)");
         assert_eq!(
-            parse_sql("select * -- why? here\nfrom t # a? b\nwhere id=? /* x? */", params),
-            "select * -- why? here\nfrom t # a? b\nwhere id=7 /* x? */"
+            parse_sql("select * -- why? here\nfrom t /* a? b */ where id=? /* x? */", params),
+            "select * -- why? here\nfrom t /* a? b */ where id=7 /* x? */"
+        );
+    }
+
+    #[test]
+    fn postgres_json_hash_operator_is_not_a_comment() {
+        // l0ng-ai review round 2, P2: `#>>` / `#>` are PostgreSQL JSON
+        // extraction operators; the rest of the line must stay live.
+        let params = parse_params("7(Long)");
+        assert_eq!(
+            parse_sql("select payload #>> '{customer,name}' from events where id=?", params),
+            "select payload #>> '{customer,name}' from events where id=7"
+        );
+    }
+
+    #[test]
+    fn backslash_escaped_quote_keeps_the_literal_open() {
+        // l0ng-ai review round 2, P2: MySQL (NO_BACKSLASH_ESCAPES off) treats
+        // \' as an escaped quote — the literal stays open, so the real marker
+        // after it is still substituted, and `\\` is an escaped backslash.
+        let params = parse_params("7(Long)");
+        assert_eq!(
+            parse_sql("select 'it\\'s ? ok' as label from t where id=?", params),
+            "select 'it\\'s ? ok' as label from t where id=7"
+        );
+        let params = parse_params("7(Long)");
+        assert_eq!(
+            parse_sql("select 'a\\\\b ? c' as x, d from t where id=?", params),
+            "select 'a\\\\b ? c' as x, d from t where id=7"
         );
     }
 
