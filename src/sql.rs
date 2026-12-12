@@ -154,10 +154,16 @@ pub fn parse_sql(
                 if let Some((value, kind)) = params.pop_front() {
                     if needs_brackets(kind.as_deref()) {
                         out.push('\'');
-                        // SQL escapes a single quote inside a literal by doubling it.
+                        // Encode the value for the target dialect: a single
+                        // quote doubles per standard SQL, and a backslash
+                        // doubles too when the dialect gives it escape power
+                        // (MySQL, NO_BACKSLASH_ESCAPES off). ANSI/PostgreSQL
+                        // keep backslashes literal.
                         for inner in value.chars() {
                             if inner == '\'' {
                                 out.push('\'');
+                            } else if inner == '\\' && dialect.backslash_escapes() {
+                                out.push('\\');
                             }
                             out.push(inner);
                         }
@@ -326,5 +332,90 @@ mod tests {
             parse_sql("select * from t where a=? and b=? and c=?", params, Dialect::Ansi),
             "select * from t where a=1 and b=? and c=?"
         );
+    }
+
+    #[test]
+    fn mysql_mode_doubles_backslashes_in_emitted_values() {
+        // l0ng-ai review round 4, P2: value *encoding* must follow the dialect
+        // too. MySQL would read `\n` in 'C:\new' as a newline, so the emitted
+        // literal has to double the backslash to preserve the original value.
+        let params = parse_params(r"C:\new(String)");
+        assert_eq!(
+            parse_sql("select ? as path", params, Dialect::MySql),
+            r"select 'C:\\new' as path"
+        );
+    }
+
+    #[test]
+    fn mysql_mode_doubles_a_trailing_backslash() {
+        // A value ending in a backslash would otherwise escape the generated
+        // closing quote and swallow whatever follows. The value C:\dir\ is
+        // emitted with the trailing backslash doubled: 'C:\dir\\'.
+        let params = parse_params(r"C:\dir\(String)");
+        assert_eq!(
+            parse_sql("select ? as path", params, Dialect::MySql),
+            r"select 'C:\\dir\\' as path"
+        );
+    }
+
+    #[test]
+    fn mysql_mode_escapes_quote_adjacent_to_backslash() {
+        // A quote right next to a backslash: both need escaping, and the
+        // order matters — the backslash must not eat the doubled quote.
+        let params = parse_params(r"a\'b(String)");
+        assert_eq!(
+            parse_sql("select ? as v", params, Dialect::MySql),
+            r"select 'a\\''b' as v"
+        );
+    }
+
+    #[test]
+    fn ansi_and_postgres_keep_value_backslashes_literal() {
+        // The control: outside MySQL escape mode the value is untouched.
+        let params = parse_params(r"C:\new(String)");
+        assert_eq!(
+            parse_sql("select ? as path", params, Dialect::Ansi),
+            r"select 'C:\new' as path"
+        );
+        let params = parse_params(r"C:\new(String)");
+        assert_eq!(
+            parse_sql("select ? as path", params, Dialect::Postgres),
+            r"select 'C:\new' as path"
+        );
+    }
+    #[test]
+    fn mysql_keeps_two_char_backslash_sequences_in_values() {
+        // A value containing the two characters backslash+n (not a newline):
+        // MySQL emission doubles the backslash so the literal keeps the
+        // sequence as two characters rather than a newline.
+        let _mock = openidea_plugin::mock::MockHost::install();
+        let params = parse_params(r"a\nb(String)"); // value is a\nb (backslash + n)
+        let out = parse_sql("insert into t values (?)", params, Dialect::MySql);
+        assert_eq!(out, r"insert into t values ('a\\nb')");
+    }
+
+    #[test]
+    fn ansi_value_with_backslash_and_quote_is_encoded() {
+        // ANSI: backslash literal, quote doubled.
+        let params = parse_params(r"a\b'c(String)");
+        let out = parse_sql("insert into t values (?)", params, Dialect::Ansi);
+        assert_eq!(out, "insert into t values ('a\\b''c')");
+    }
+
+    #[test]
+    fn mysql_value_with_comment_markers_is_quoted_safely() {
+        // A value containing # and -- is emitted inside quotes; the lexer only
+        // scans the SQL template, never the emitted value.
+        let params = parse_params("a#b--c(String)");
+        let out = parse_sql("select ? as x", params, Dialect::MySql);
+        assert_eq!(out, "select 'a#b--c' as x");
+    }
+
+    #[test]
+    fn empty_string_value_emits_empty_literal() {
+        let _mock = openidea_plugin::mock::MockHost::install();
+        let params = parse_params("(String)");
+        let out = parse_sql("select ? as x", params, Dialect::MySql);
+        assert_eq!(out, "select '' as x");
     }
 }
