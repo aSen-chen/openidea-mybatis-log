@@ -17,6 +17,42 @@ fn needs_brackets(kind: Option<&str>) -> bool {
     )
 }
 
+
+/// How string literals and comments are lexed while substituting.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Dialect {
+    /// Standard SQL: a literal runs `'…'` with `''` doubling, comments are
+    /// `--` and `/* … */`, and a backslash is an ordinary character. Covers
+    /// PostgreSQL (`standard_conforming_strings=on`; `#` is an operator) and
+    /// ANSI.
+    Ansi,
+    /// Alias of [`Dialect::Ansi`] named for the database, so settings can be
+    /// explicit; the lexing is identical.
+    Postgres,
+    /// MySQL default (`NO_BACKSLASH_ESCAPES` off): backslash escapes inside
+    /// literals (`\'`, `\\`), and `#` starts a line comment.
+    MySql,
+}
+
+impl Dialect {
+    /// Parses the user-facing setting value; unknown values fall back to ANSI.
+    pub fn from_setting(value: Option<&str>) -> Self {
+        match value {
+            Some("postgres") => Dialect::Postgres,
+            Some("mysql") => Dialect::MySql,
+            _ => Dialect::Ansi,
+        }
+    }
+
+    fn backslash_escapes(self) -> bool {
+        matches!(self, Dialect::MySql)
+    }
+
+    fn hash_starts_comment(self) -> bool {
+        matches!(self, Dialect::MySql)
+    }
+}
+
 /// `"null, 1(Long), 张三(String)"` → `[(null, None), (1, Long), (张三, String)]`.
 pub fn parse_params(line: &str) -> VecDeque<(String, Option<String>)> {
     let line = line.trim_end_matches('\n');
@@ -47,11 +83,15 @@ pub fn parse_params(line: &str) -> VecDeque<(String, Option<String>)> {
 /// substituted again, a `?` inside a string literal or comment stays put, and
 /// single quotes inside a value are doubled per SQL escaping.
 ///
-/// Dialect notes: `#` does **not** start a comment — it is the PostgreSQL
-/// JSON operator (`#>`, `#>>`); line comments are `--` only. Inside a
-/// literal, both `''` and backslash escapes (`\'`, `\\`) keep the string
-/// open, which matches MySQL's default (NO_BACKSLASH_ESCAPES off).
-pub fn parse_sql(sql: &str, mut params: VecDeque<(String, Option<String>)>) -> String {
+/// Lexing follows `dialect` (see [`Dialect`]): under ANSI/PostgreSQL a
+/// backslash is an ordinary character (so `'\'` closes at the second quote)
+/// and `#>`/`#>>` are operators; under MySQL `'\'` / `'\\\\'` keep the literal
+/// open and `#` starts a line comment.
+pub fn parse_sql(
+    sql: &str,
+    mut params: VecDeque<(String, Option<String>)>,
+    dialect: Dialect,
+) -> String {
     let mut out = String::with_capacity(sql.len());
     let mut chars = sql.chars().peekable();
     let mut in_string = false;
@@ -75,7 +115,7 @@ pub fn parse_sql(sql: &str, mut params: VecDeque<(String, Option<String>)>) -> S
         }
         if in_string {
             out.push(c);
-            if c == '\\' {
+            if dialect.backslash_escapes() && c == '\\' {
                 // Backslash escape inside a literal (MySQL default): the next
                 // character — a quote or a backslash — is consumed verbatim.
                 if let Some(next) = chars.next() {
@@ -100,6 +140,10 @@ pub fn parse_sql(sql: &str, mut params: VecDeque<(String, Option<String>)>) -> S
                 in_line_comment = true;
                 out.push(c);
                 out.push(chars.next().unwrap());
+            }
+            '#' if dialect.hash_starts_comment() => {
+                in_line_comment = true;
+                out.push(c);
             }
             '/' if chars.peek() == Some(&'*') => {
                 in_block_comment = true;
@@ -154,7 +198,7 @@ mod tests {
         let sql = "UPDATE mp_user SET name=? WHERE id=? AND name=? AND age=? AND email=? AND deleted=0";
         let params = parse_params("null, 1(Long), 张三(String), 18(Integer), x@y.com(String)");
         assert_eq!(
-            parse_sql(sql, params),
+            parse_sql(sql, params, Dialect::Ansi),
             "UPDATE mp_user SET name=null WHERE id=1 AND name='张三' AND age=18 AND email='x@y.com' AND deleted=0"
         );
     }
@@ -163,7 +207,7 @@ mod tests {
     fn nulls_stay_bare() {
         let params = parse_params("null, null, null");
         assert_eq!(
-            parse_sql("UPDATE mp_user SET name=? WHERE id=? AND name=?", params),
+            parse_sql("UPDATE mp_user SET name=? WHERE id=? AND name=?", params, Dialect::Ansi),
             "UPDATE mp_user SET name=null WHERE id=null AND name=null"
         );
     }
@@ -172,7 +216,7 @@ mod tests {
     fn dates_are_quoted() {
         let params = parse_params("2024-01-02(Timestamp)");
         assert_eq!(
-            parse_sql("select * from t where c=? and d=?", params),
+            parse_sql("select * from t where c=? and d=?", params, Dialect::Ansi),
             "select * from t where c='2024-01-02' and d=?"
         );
     }
@@ -183,7 +227,7 @@ mod tests {
         // next binding marker.
         let params = parse_params("why?(String), 7(Long)");
         assert_eq!(
-            parse_sql("select * from t where note=? and id=?", params),
+            parse_sql("select * from t where note=? and id=?", params, Dialect::Ansi),
             "select * from t where note='why?' and id=7"
         );
     }
@@ -192,7 +236,7 @@ mod tests {
     fn question_mark_inside_a_string_literal_stays() {
         let params = parse_params("7(Long)");
         assert_eq!(
-            parse_sql("select '?' as label from t where id=?", params),
+            parse_sql("select '?' as label from t where id=?", params, Dialect::Ansi),
             "select '?' as label from t where id=7"
         );
     }
@@ -201,7 +245,7 @@ mod tests {
     fn quotes_inside_a_value_are_doubled() {
         let params = parse_params("O'Reilly(String)");
         assert_eq!(
-            parse_sql("select * from t where name=?", params),
+            parse_sql("select * from t where name=?", params, Dialect::Ansi),
             "select * from t where name='O''Reilly'"
         );
     }
@@ -210,7 +254,7 @@ mod tests {
     fn markers_in_comments_are_left_alone() {
         let params = parse_params("7(Long)");
         assert_eq!(
-            parse_sql("select * -- why? here\nfrom t /* a? b */ where id=? /* x? */", params),
+            parse_sql("select * -- why? here\nfrom t /* a? b */ where id=? /* x? */", params, Dialect::Ansi),
             "select * -- why? here\nfrom t /* a? b */ where id=7 /* x? */"
         );
     }
@@ -221,7 +265,7 @@ mod tests {
         // extraction operators; the rest of the line must stay live.
         let params = parse_params("7(Long)");
         assert_eq!(
-            parse_sql("select payload #>> '{customer,name}' from events where id=?", params),
+            parse_sql("select payload #>> '{customer,name}' from events where id=?", params, Dialect::Postgres),
             "select payload #>> '{customer,name}' from events where id=7"
         );
     }
@@ -233,13 +277,36 @@ mod tests {
         // after it is still substituted, and `\\` is an escaped backslash.
         let params = parse_params("7(Long)");
         assert_eq!(
-            parse_sql("select 'it\\'s ? ok' as label from t where id=?", params),
+            parse_sql("select 'it\\'s ? ok' as label from t where id=?", params, Dialect::MySql),
             "select 'it\\'s ? ok' as label from t where id=7"
         );
         let params = parse_params("7(Long)");
         assert_eq!(
-            parse_sql("select 'a\\\\b ? c' as x, d from t where id=?", params),
+            parse_sql("select 'a\\\\b ? c' as x, d from t where id=?", params, Dialect::MySql),
             "select 'a\\\\b ? c' as x, d from t where id=7"
+        );
+    }
+
+    #[test]
+    fn postgres_standard_string_keeps_backslash_literal() {
+        // l0ng-ai review round 3, P2: with standard_conforming_strings=on a
+        // backslash is literal, so '\' closes at the second quote and the
+        // marker after it is substituted.
+        let params = parse_params("7(Long)");
+        assert_eq!(
+            parse_sql(r"select '\' as slash from t where id=?", params, Dialect::Postgres),
+            r"select '\' as slash from t where id=7"
+        );
+    }
+
+    #[test]
+    fn mysql_mode_lets_backslash_close_then_bind() {
+        // Same query under MySQL would read differently; documented behaviour
+        // difference between the dialects.
+        let params = parse_params("7(Long)");
+        assert_eq!(
+            parse_sql(r"select '\' as slash from t where id=?", params, Dialect::MySql),
+            r"select '\' as slash from t where id=?"
         );
     }
 
@@ -247,7 +314,7 @@ mod tests {
     fn escaped_quote_inside_a_literal_is_handled() {
         let params = parse_params("7(Long)");
         assert_eq!(
-            parse_sql("select 'it''s ? ok' as a, b from t where id=?", params),
+            parse_sql("select 'it''s ? ok' as a, b from t where id=?", params, Dialect::Ansi),
             "select 'it''s ? ok' as a, b from t where id=7"
         );
     }
@@ -256,7 +323,7 @@ mod tests {
     fn extra_markers_are_kept_when_params_run_out() {
         let params = parse_params("1(Long)");
         assert_eq!(
-            parse_sql("select * from t where a=? and b=? and c=?", params),
+            parse_sql("select * from t where a=? and b=? and c=?", params, Dialect::Ansi),
             "select * from t where a=1 and b=? and c=?"
         );
     }

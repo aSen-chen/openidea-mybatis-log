@@ -30,6 +30,13 @@
       "title": "Keep at most",
       "description": "Older statements are dropped once this many are kept.",
       "default": 500
+    },
+    "dialect": {
+      "type": "string",
+      "title": "SQL dialect",
+      "description": "Controls how string literals and comments are recognised while substituting parameters. PostgreSQL: standard strings, backslash is literal, # is an operator. MySQL: backslash escapes (\\' and \\\\ keep the literal open), # starts a line comment. ANSI: standard strings and no line comments.",
+      "enum": ["ansi", "postgres", "mysql"],
+      "default": "ansi"
     }
   }
 }

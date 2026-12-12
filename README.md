@@ -31,6 +31,18 @@ caret of the active editor.
 - **History** — statements are kept across IDE restarts (capped, oldest
   evicted first; the cap and the parsing prefixes are configurable in the
   plugin settings page).
+- **SQL dialect** — the settings page has a *SQL dialect* option that controls
+  how string literals and comments are lexed while substituting parameters:
+
+  | Dialect | String literals | `#` |
+  | --- | --- | --- |
+  | `ansi` *(default)* | `'\'` closes at the second quote (backslash is literal) | operator, not a comment |
+  | `postgres` | same as `ansi` (`standard_conforming_strings=on`; `#>`, `#>>` are operators) | operator |
+  | `mysql` | backslash escapes (`\'`, `\\` keep the literal open; `NO_BACKSLASH_ESCAPES` off) | starts a line comment |
+
+  Pick the one your database uses, otherwise a marker inside a literal can be
+  missed (MySQL) or a valid query can lose its parameter (PostgreSQL JSON
+  extraction).
 
 ## Why it needs its capabilities
 

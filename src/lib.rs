@@ -226,7 +226,8 @@ impl MyBatisLog {
         };
 
         let params = sql::parse_params(&param_text);
-        let whole = sql::parse_sql(&template, params);
+        let dialect = sql::Dialect::from_setting(host::setting_string("dialect").as_deref());
+        let whole = sql::parse_sql(&template, params, dialect);
         run.pending = None;
         self.push(prefix, whole.trim_end_matches(['\r', '\n']).to_owned());
     }
