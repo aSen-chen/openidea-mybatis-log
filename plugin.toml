@@ -1,7 +1,9 @@
 id = "asen-chen.mybatis-log"
 name = "MyBatis Log"
-version = "0.1.4"
+version = "0.1.5"
 description = "Restores the Preparing:/Parameters: pairs MyBatis prints to the console into whole, executable SQL, with a searchable statement list, a built-in formatter and a configurable display."
+description-file = "docs/overview.md"
+change-notes-file = "docs/change-notes.md"
 authors = ["aSen-chen"]
 license = "Apache-2.0"
 categories = ["tools"]
